@@ -14,7 +14,7 @@ import sources
 from lcd import LCD, LCDError
 
 # claves cuyo cambio obliga a reconstruir la fuente
-CONTENT = ("source", "sequences", "layout", "interval")
+CONTENT = ("source", "sequences", "layouts", "interval")
 
 
 class Daemon:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CLI para la pantalla del ID-COOLING FX360 LCD.
 
-  fxlcd.py stats                  medidores (con el diseño guardado en la interfaz)
+  fxlcd.py stats [diseño]         medidores (con un diseño guardado en la interfaz)
   fxlcd.py image foto.png         imagen fija
   fxlcd.py gif animacion.gif      GIF animado
   opciones: --rotate 0/90/180/270  --brightness 0-100  --interval s
@@ -23,7 +23,7 @@ from lcd import LCD, LCDError
 def main():
     ap = argparse.ArgumentParser(description="Pantalla LCD ID-COOLING FX360")
     ap.add_argument("mode", choices=["image", "gif", "stats"])
-    ap.add_argument("path", nargs="?", help="imagen o gif")
+    ap.add_argument("path", nargs="?", help="imagen o gif; en stats, el nombre del diseño")
     ap.add_argument("--rotate", type=int, default=None, choices=[0, 90, 180, 270])
     ap.add_argument("--brightness", type=int, default=None)
     ap.add_argument("--interval", type=float, default=None, help="segundos entre refrescos (stats)")
@@ -31,11 +31,17 @@ def main():
     a = ap.parse_args()
     cfg = config.load()
 
+    if a.mode == "stats":
+        name = a.path or (cfg["source"].get("name") if cfg["source"].get("kind") == "stats" else None) \
+            or next(iter(cfg["layouts"]))
+        if name not in cfg["layouts"]:
+            ap.error(f"no hay un diseño «{name}». Disponibles: {', '.join(cfg['layouts'])}")
+        lay = cfg["layouts"][name]
     if a.mode == "stats" and a.preview:
-        layout.render(cfg["layout"], metrics.read())[0].save(a.preview)
+        layout.render(lay, metrics.read())[0].save(a.preview)
         return
     if a.mode == "stats":
-        src = sources.Stats(cfg["layout"], a.interval or cfg["interval"])
+        src = sources.Stats(lay, a.interval or cfg["interval"])
     elif a.path and os.path.isfile(a.path):
         src = sources.load_media(a.path)
     else:

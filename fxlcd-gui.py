@@ -4,6 +4,7 @@
 La interfaz no le habla a la pantalla: edita ~/.config/fxlcd/config.json y controla
 el servicio de usuario `fxlcd` (daemon.py), que sigue corriendo al cerrar la ventana.
 """
+import copy
 import io
 import os
 import subprocess
@@ -95,7 +96,8 @@ def clear(box):
 
 
 def title_of(item):
-    return "Medidores" if item == config.STATS else item
+    name = config.layout_of(item)
+    return item if name is None else name
 
 
 def heading(title, subtitle, *suffix):
@@ -134,6 +136,9 @@ class Window(Adw.ApplicationWindow):
         self.elem_rows = []
         self.xy_rows = None
         self.values = metrics.read()
+        src = self.cfg["source"]
+        self.lay_name = src["name"] if src.get("kind") == "stats" else next(iter(self.cfg["layouts"]))
+        self.canvas_layer = self.canvas_frame = self.canvas_bd = None
 
         try:
             ensure_unit()
@@ -204,6 +209,9 @@ class Window(Adw.ApplicationWindow):
         for name, ptype, cb in [("show-item", "s", self.show_item),
                                 ("lib-delete", "s", self.ask_delete_item),
                                 ("lib-bg", "s", self.use_as_background),
+                                ("lib-rename", "s", self.ask_rename_item),
+                                ("lay-edit", "s", self.edit_layout),
+                                ("lay-dup", "s", self.duplicate_layout),
                                 ("seq-add", "(ss)", self.add_step),
                                 ("lay-add", "s", self.add_widget)]:
             a = Gio.SimpleAction.new(name, GLib.VariantType.new(ptype))
@@ -227,6 +235,19 @@ class Window(Adw.ApplicationWindow):
         d.set_close_response("cancel")
         d.connect("response", lambda _d, r: on_yes() if r == "ok" else None)
         d.present(self)
+
+    def ask_name(self, heading_, initial, label, on_name):
+        d = Adw.AlertDialog(heading=heading_)
+        entry = Gtk.Entry(placeholder_text="Nombre", activates_default=True, text=initial or "")
+        d.set_extra_child(entry)
+        d.add_response("cancel", "Cancelar")
+        d.add_response("ok", label)
+        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("ok")
+        d.set_close_response("cancel")
+        d.connect("response", lambda _d, r: on_name(entry.get_text().strip()) if r == "ok" else None)
+        d.present(self)
+        entry.grab_focus()
 
     # ---------- config / servicio ----------
 
@@ -337,6 +358,9 @@ class Window(Adw.ApplicationWindow):
             self.now_label.set_label(str(e))
 
     def tick_preview(self):
+        if self.stack.get_visible_child_name() == "design":
+            self.compose_canvas()
+            return True
         if self.preview_src is None or self.stack.get_visible_child_name() != "screen":
             return True
         key, img = self.preview_src.current(time.monotonic())
@@ -422,8 +446,10 @@ class Window(Adw.ApplicationWindow):
                       margin_start=24, margin_end=24)
         add = pill("Agregar", "list-add-symbolic")
         add.connect("clicked", self.on_add_files)
+        new = pill("Nuevo diseño", "applications-graphics-symbolic", "flat")
+        new.connect("clicked", lambda _b: self.new_layout())
         box.append(heading("Biblioteca", "Tocá una para mostrarla en el cooler. "
-                           "También podés arrastrar imágenes o GIFs a la ventana.", add))
+                           "También podés arrastrar imágenes o GIFs a la ventana.", new, add))
         self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
                                 min_children_per_line=2, max_children_per_line=6,
                                 row_spacing=18, column_spacing=18, valign=Gtk.Align.START)
@@ -433,8 +459,10 @@ class Window(Adw.ApplicationWindow):
 
     def thumb(self, item):
         """(textura, es_animado) de un ítem, cacheado por fecha de modificación."""
-        if item == config.STATS:
-            return to_texture(layout.render(self.cfg["layout"], self.values)[0]), False
+        name = config.layout_of(item)
+        if name is not None:
+            lay = self.cfg["layouts"].get(name)
+            return (to_texture(layout.render(lay, self.values)[0]) if lay else None), False
         path = config.item_path(item)
         try:
             key = (item, os.path.getmtime(path))
@@ -447,7 +475,7 @@ class Window(Adw.ApplicationWindow):
 
     def _items_menu(self, seq):
         m = Gio.Menu()
-        for item in [config.STATS] + config.library():
+        for item in self.all_items():
             it = Gio.MenuItem.new(title_of(item), None)
             it.set_action_and_target_value("win.seq-add", GLib.Variant("(ss)", (seq, item)))
             m.append_item(it)
@@ -455,7 +483,7 @@ class Window(Adw.ApplicationWindow):
 
     def _tile(self, item):
         src = self.cfg["source"]
-        active = (src.get("kind") == "stats" and item == config.STATS) or \
+        active = (src.get("kind") == "stats" and item == config.layout_item(src.get("name", ""))) or \
                  (src.get("kind") == "media" and src.get("item") == item)
         tex, animated = self.thumb(item)
         v = Gtk.Box(orientation=V, spacing=8, halign=Gtk.Align.CENTER)
@@ -476,12 +504,17 @@ class Window(Adw.ApplicationWindow):
             seqs.append_item(it)
         if seqs.get_n_items():
             menu.append_submenu("Agregar a secuencia", seqs)
-        if item != config.STATS:
-            for label, action in [("Usar de fondo en los medidores", "win.lib-bg"),
-                                  ("Eliminar", "win.lib-delete")]:
-                it = Gio.MenuItem.new(label, None)
-                it.set_action_and_target_value(action, GLib.Variant.new_string(item))
-                menu.append_item(it)
+        lay = config.layout_of(item)
+        if lay is not None:
+            entries = [("Editar diseño", "win.lay-edit", lay), ("Duplicar", "win.lay-dup", lay),
+                       ("Renombrar", "win.lib-rename", item), ("Eliminar", "win.lib-delete", item)]
+        else:
+            entries = [(f"Usar de fondo en «{self.lay_name}»", "win.lib-bg", item),
+                       ("Renombrar", "win.lib-rename", item), ("Eliminar", "win.lib-delete", item)]
+        for label, action, target in entries:
+            it = Gio.MenuItem.new(label, None)
+            it.set_action_and_target_value(action, GLib.Variant.new_string(target))
+            menu.append_item(it)
         if menu.get_n_items():
             ov.add_overlay(Gtk.MenuButton(icon_name="view-more-symbolic", menu_model=menu,
                                           css_classes=["osd", "circular"], halign=Gtk.Align.END,
@@ -491,9 +524,12 @@ class Window(Adw.ApplicationWindow):
                            ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=16))
         return v
 
+    def all_items(self):
+        return [config.layout_item(n) for n in self.cfg["layouts"]] + config.library()
+
     def rebuild_library(self):
         self.flow.remove_all()
-        self.lib_items = [config.STATS] + config.library()
+        self.lib_items = self.all_items()
         for item in self.lib_items:
             self.flow.append(self._tile(item))
 
@@ -501,7 +537,8 @@ class Window(Adw.ApplicationWindow):
         self.show_item(self.lib_items[child.get_index()])
 
     def show_item(self, item):
-        self.cfg["source"] = {"kind": "stats"} if item == config.STATS else {"kind": "media", "item": item}
+        lay = config.layout_of(item)
+        self.cfg["source"] = {"kind": "stats", "name": lay} if lay is not None else {"kind": "media", "item": item}
         self.start_streaming()
         self.toast(f"Mostrando {title_of(item)}")
 
@@ -544,21 +581,85 @@ class Window(Adw.ApplicationWindow):
         else:
             self.toast(f"Se agregaron {len(added)} archivos")
 
+    def library_changed(self):
+        self.save_now()
+        self.rebuild_design()
+        self.source_changed()
+
     def ask_delete_item(self, item):
+        lay = config.layout_of(item)
+
         def do():
-            config.remove_from_library(self.cfg, item)
-            self.save_now()
-            self.rebuild_design()
-            self.source_changed()
-        self.confirm(f"¿Eliminar «{item}»?",
+            if lay is not None:
+                config.delete_layout(self.cfg, lay)
+                if self.lay_name not in self.cfg["layouts"]:
+                    self.lay_name, self.sel = next(iter(self.cfg["layouts"])), None
+            else:
+                config.remove_from_library(self.cfg, item)
+            self.library_changed()
+        self.confirm(f"¿Eliminar «{title_of(item)}»?",
                      "Se borra de la biblioteca y de las secuencias que lo usen.", "Eliminar", do)
 
+    def ask_rename_item(self, item):
+        lay = config.layout_of(item)
+        old = lay if lay is not None else os.path.splitext(item)[0]
+
+        def do(new):
+            if not new or new == old:
+                return
+            if lay is not None:
+                if new in self.cfg["layouts"]:
+                    self.toast(f"Ya existe «{new}»")
+                    return
+                config.rename_layout(self.cfg, lay, new)
+                if self.lay_name == lay:
+                    self.lay_name = new
+            else:
+                try:
+                    config.rename_in_library(self.cfg, item, new)
+                except (OSError, ValueError) as e:
+                    self.toast(str(e))
+                    return
+            self.library_changed()
+        self.ask_name(f"Renombrar «{title_of(item)}»", old, "Renombrar", do)
+
     def use_as_background(self, item):
-        self.cfg["layout"]["background_image"] = item
+        self.cur_layout()["background_image"] = item
         self.save_now()
         self.rebuild_design()
         self.rebuild_preview()
-        self.toast(f"{item} es ahora el fondo de los medidores")
+        self.rebuild_library()
+        self.toast(f"{item} es ahora el fondo de «{self.lay_name}»")
+
+    # ---------- diseños ----------
+
+    def edit_layout(self, name):
+        if name in self.cfg["layouts"]:
+            if name != self.lay_name:
+                self.lay_name, self.sel = name, None
+            self.rebuild_design()
+            self.stack.set_visible_child_name("design")
+
+    def _add_layout(self, name, lay):
+        self.cfg["layouts"][name] = lay
+        self.save_now()
+        self.rebuild_library()
+        self.rebuild_sequences()
+        self.edit_layout(name)
+        self.toast(f"Se creó el diseño «{name}»")
+
+    def new_layout(self):
+        def do(name):
+            name = name or config.unique("Diseño", self.cfg["layouts"])
+            if name in self.cfg["layouts"]:
+                self.toast(f"Ya existe «{name}»")
+                return
+            self._add_layout(name, layout.default())
+        self.ask_name("Nuevo diseño de medidores", "", "Crear", do)
+
+    def duplicate_layout(self, name):
+        self._add_layout(config.unique(f"{name} (copia)", self.cfg["layouts"]),
+                         copy.deepcopy(self.cfg["layouts"][name]))
 
     # ---------- página: Secuencias ----------
 
@@ -648,26 +749,14 @@ class Window(Adw.ApplicationWindow):
         self.rebuild_preview()
 
     def on_new_sequence(self, _btn):
-        d = Adw.AlertDialog(heading="Nueva secuencia")
-        entry = Gtk.Entry(placeholder_text="Nombre", activates_default=True)
-        d.set_extra_child(entry)
-        d.add_response("cancel", "Cancelar")
-        d.add_response("create", "Crear")
-        d.set_response_appearance("create", Adw.ResponseAppearance.SUGGESTED)
-        d.set_default_response("create")
-        d.set_close_response("cancel")
-
-        def on_response(_d, r):
-            if r != "create":
-                return
-            name = entry.get_text().strip() or f"Secuencia {len(self.cfg['sequences']) + 1}"
+        def do(name):
+            name = name or f"Secuencia {len(self.cfg['sequences']) + 1}"
             if name in self.cfg["sequences"]:
                 self.toast(f"Ya existe «{name}»")
                 return
             self.cfg["sequences"][name] = []
             self.seq_changed()
-        d.connect("response", on_response)
-        d.present(self)
+        self.ask_name("Nueva secuencia", "", "Crear", do)
 
     def add_step(self, pair):
         name, item = pair
@@ -698,7 +787,7 @@ class Window(Adw.ApplicationWindow):
         def do():
             del self.cfg["sequences"][name]
             if self.cfg["source"] == {"kind": "sequence", "name": name}:
-                self.cfg["source"] = {"kind": "stats"}
+                self.cfg["source"] = {"kind": "stats", "name": next(iter(self.cfg["layouts"]))}
             self.seq_changed()
             self.source_changed()
         self.confirm(f"¿Eliminar la secuencia «{name}»?", "Los archivos quedan en la biblioteca.",
@@ -725,6 +814,22 @@ class Window(Adw.ApplicationWindow):
         body.append(left)
 
         right = Gtk.Box(orientation=V, spacing=24, hexpand=True)
+        g0 = Adw.PreferencesGroup(title="Diseño")
+        hdr0 = Gtk.Box(spacing=4)
+        for icon, tip, cb in [("list-add-symbolic", "Nuevo diseño", lambda: self.new_layout()),
+                              ("edit-copy-symbolic", "Duplicar", lambda: self.duplicate_layout(self.lay_name)),
+                              ("document-edit-symbolic", "Renombrar",
+                               lambda: self.ask_rename_item(config.layout_item(self.lay_name))),
+                              ("user-trash-symbolic", "Eliminar diseño",
+                               lambda: self.ask_delete_item(config.layout_item(self.lay_name)))]:
+            b = Gtk.Button(icon_name=icon, tooltip_text=tip, css_classes=["flat"], valign=Gtk.Align.CENTER)
+            b.connect("clicked", lambda _b, cb=cb: cb())
+            hdr0.append(b)
+        g0.set_header_suffix(hdr0)
+        self.lay_combo = Adw.ComboRow(title="Editando", subtitle="Cada diseño aparece en la biblioteca")
+        self.lay_combo.connect("notify::selected", self.on_pick_layout)
+        g0.add(self.lay_combo)
+        right.append(g0)
         g = Adw.PreferencesGroup(title="Fondo")
         self.bg_color = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False),
                                               valign=Gtk.Align.CENTER)
@@ -759,11 +864,28 @@ class Window(Adw.ApplicationWindow):
         return self._page(body)
 
     def widgets(self):
-        return self.cfg["layout"]["widgets"]
+        return self.cur_layout()["widgets"]
+
+    def cur_layout(self):
+        if self.lay_name not in self.cfg["layouts"]:
+            self.lay_name, self.sel = next(iter(self.cfg["layouts"])), None
+        return self.cfg["layouts"][self.lay_name]
+
+    def on_pick_layout(self, row, _p):
+        if self._sync:
+            return
+        names = list(self.cfg["layouts"])
+        i = row.get_selected()
+        if i < len(names) and names[i] != self.lay_name:
+            self.lay_name, self.sel = names[i], None
+            self.rebuild_design()
 
     def rebuild_design(self):
-        L = self.cfg["layout"]
+        L = self.cur_layout()
         self._sync = True
+        names = list(self.cfg["layouts"])
+        self.lay_combo.set_model(Gtk.StringList.new(names))
+        self.lay_combo.set_selected(names.index(self.lay_name))
         self.bg_color.set_rgba(rgba(L.get("background", "#0a0a10")))
         self.bg_items = [None] + [n for n in config.library()]
         self.bg_image.set_model(Gtk.StringList.new(["Ninguna"] + self.bg_items[1:]))
@@ -796,8 +918,19 @@ class Window(Adw.ApplicationWindow):
             self.rebuild_design()
 
     def render_canvas(self):
-        img, self.boxes = layout.render(self.cfg["layout"], self.values, out=CANVAS, selected=self.sel)
-        self.canvas.set_paintable(to_texture(img))
+        L = self.cur_layout()
+        self.canvas_layer, self.boxes = layout.widgets_layer(L, self.values, out=CANVAS, selected=self.sel)
+        self.canvas_bd = layout.Backdrop(L, CANVAS)
+        self.compose_canvas(force=True)
+
+    def compose_canvas(self, force=False):
+        """Compone la capa de widgets sobre el frame actual del fondo (anima los GIF)."""
+        if self.canvas_layer is None or (not force and not self.canvas_bd.animated):
+            return
+        i, bg = self.canvas_bd.current(time.monotonic())
+        if force or i != self.canvas_frame:
+            self.canvas_frame = i
+            self.canvas.set_paintable(to_texture(layout.compose(bg, self.canvas_layer)))
 
     def layout_changed(self):
         self.render_canvas()
@@ -892,6 +1025,14 @@ class Window(Adw.ApplicationWindow):
             g.add(auto)
         g.add(color_row)
 
+        rot = Adw.SpinRow.new_with_range(-360, 360, 1)
+        rot.set_title("Rotación")
+        rot.set_subtitle("Grados, en sentido horario")
+        rot.get_adjustment().set_page_increment(15)
+        rot.set_value(w.get("angle", 0))
+        rot.connect("notify::value", lambda r, _p: self.set_prop("angle", int(r.get_value())))
+        g.add(rot)
+
         xr = self._spin("Posición horizontal", 0, SIZE, w["x"], "x")
         yr = self._spin("Posición vertical", 0, SIZE, w["y"], "y")
         g.add(xr)
@@ -940,18 +1081,18 @@ class Window(Adw.ApplicationWindow):
 
     def on_bg_color(self, btn, _p):
         if not self._sync:
-            self.cfg["layout"]["background"] = hexcolor(btn.get_rgba())
+            self.cur_layout()["background"] = hexcolor(btn.get_rgba())
             self.layout_changed()
 
     def on_bg_image(self, row, _p):
         if not self._sync:
             i = row.get_selected()
-            self.cfg["layout"]["background_image"] = self.bg_items[i] if i < len(self.bg_items) else None
+            self.cur_layout()["background_image"] = self.bg_items[i] if i < len(self.bg_items) else None
             self.layout_changed()
 
     def on_reset_layout(self, _btn):
         def do():
-            self.cfg["layout"] = layout.default()
+            self.cfg["layouts"][self.lay_name] = layout.default()
             self.sel = None
             self.save_now()
             self.rebuild_design()

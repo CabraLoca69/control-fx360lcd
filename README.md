@@ -17,12 +17,16 @@ App GTK4/libadwaita con cuatro secciones:
   (se aplica en vivo), rotación, refresco de los medidores e inicio con la sesión.
 - **Biblioteca**: las imágenes y GIFs que agregás (botón *Agregar* o arrastrándolos a la
   ventana) se copian a `~/.local/share/fxlcd/library/`. Tocar una la muestra al instante.
+  Con *Nuevo diseño* se crean más diseños de medidores, que aparecen como un ítem más.
+  Desde el menú de cada ítem se puede renombrar, eliminar, duplicar o editar.
 - **Secuencias**: listas con nombre que alternan imágenes, GIFs y los medidores, cada paso
   con su duración, en loop.
 - **Diseño**: editor de los medidores. Elementos (indicador en arco, anillo o semicírculo;
   barra; valor grande; reloj; texto) que se mueven arrastrándolos sobre la preview, con
-  métrica, etiqueta, color (fijo o automático según la temperatura), tamaño y grosor.
-  Fondo de color o imagen de la biblioteca.
+  métrica, etiqueta, color (fijo o automático según la temperatura), tamaño, grosor y
+  rotación en grados (los indicadores giran el arco y dejan el texto derecho, útil para
+  armar dos semicírculos en diagonal en la pantalla redonda).
+  Fondo de color, imagen o GIF animado de la biblioteca.
 
 Métricas: temperatura, uso y frecuencia de CPU; temperatura, hotspot, uso, consumo y
 ventilador de GPU; VRAM; RAM; temperatura del SSD NVMe.
@@ -51,7 +55,7 @@ systemctl --user stop fxlcd        # detenerlo
 Para usarla sin interfaz (con el servicio detenido):
 
 ```bash
-./fxlcd.py stats                 # medidores, con el diseño guardado
+./fxlcd.py stats [diseño]        # medidores, con un diseño guardado
 ./fxlcd.py image foto.jpg        # imagen fija (se recorta a 240x240)
 ./fxlcd.py gif animacion.gif     # GIF animado
 ```

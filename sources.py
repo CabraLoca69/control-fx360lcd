@@ -48,18 +48,26 @@ class Animated:
 
 
 class Stats:
+    """Medidores: la capa de widgets se redibuja cada `interval` y se compone sobre
+    el frame del fondo que toque (si es un GIF sigue animado entre medio)."""
+
     def __init__(self, lay, interval):
         self.layout, self.interval = lay, max(0.2, interval)
-        self.id, self.n, self.last, self.img = next(_ids), 0, None, None
+        self.backdrop = layout.Backdrop(lay)
+        self.id, self.n, self.last = next(_ids), 0, None
+        self.layer = self.img = self.frame = None
 
     def reset(self, now):
-        pass
+        self.backdrop.reset(now)
 
     def current(self, now):
         if self.last is None or now - self.last >= self.interval:
-            self.img, _ = layout.render(self.layout, metrics.read())
-            self.n, self.last = self.n + 1, now
-        return ("t", self.id, self.n), self.img
+            self.layer, _ = layout.widgets_layer(self.layout, metrics.read())
+            self.n, self.last, self.img = self.n + 1, now, None
+        i, bg = self.backdrop.current(now)
+        if self.img is None or i != self.frame:
+            self.img, self.frame = layout.compose(bg, self.layer), i
+        return ("t", self.id, self.n, i), self.img
 
 
 class Sequence:
@@ -93,9 +101,16 @@ def load_media(path):
     return Static(fit(im))
 
 
+def layout_source(name, cfg):
+    lay = cfg["layouts"].get(name)
+    if lay is None:
+        raise ValueError(f"El diseño «{name}» ya no existe")
+    return Stats(lay, cfg["interval"])
+
+
 def item_source(item, cfg):
-    if item == config.STATS:
-        return Stats(cfg["layout"], cfg["interval"])
+    if config.layout_of(item) is not None:
+        return layout_source(config.layout_of(item), cfg)
     try:
         return load_media(config.item_path(item))
     except FileNotFoundError:
@@ -109,7 +124,7 @@ def build(cfg):
     src = cfg["source"]
     kind = src.get("kind")
     if kind == "stats":
-        return Stats(cfg["layout"], cfg["interval"])
+        return layout_source(src.get("name"), cfg)
     if kind == "media":
         return item_source(src["item"], cfg)
     if kind == "sequence":
@@ -126,4 +141,4 @@ def describe(cfg):
         return src["item"]
     if src.get("kind") == "sequence":
         return f"Secuencia «{src.get('name')}»"
-    return "Medidores"
+    return src.get("name") or "Medidores"
