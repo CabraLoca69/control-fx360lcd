@@ -797,7 +797,7 @@ class Window(Adw.ApplicationWindow):
 
     def _page_design(self):
         body = self._flipbox()
-        left = Gtk.Box(orientation=V, spacing=12, valign=Gtk.Align.START, halign=Gtk.Align.CENTER)
+        left = Gtk.Box(orientation=V, spacing=12, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         self.canvas = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=False, css_classes=["lcd"],
                                   halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         self.canvas.set_size_request(CANVAS, CANVAS)
@@ -860,8 +860,11 @@ class Window(Adw.ApplicationWindow):
         right.append(self.elems)
         self.props_box = Gtk.Box(orientation=V)
         right.append(self.props_box)
-        body.append(right)
-        return self._page(body)
+        right.set_margin_end(12)  # lugar para la barra de scroll
+        # sólo scrollean las opciones: el preview queda fijo a la vista
+        body.append(Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, hexpand=True,
+                                       vexpand=True, child=right))
+        return Adw.Clamp(maximum_size=1100, child=body)
 
     def widgets(self):
         return self.cur_layout()["widgets"]
