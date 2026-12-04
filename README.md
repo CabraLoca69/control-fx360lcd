@@ -22,10 +22,12 @@ App GTK4/libadwaita con cuatro secciones:
 - **Secuencias**: listas con nombre que alternan imágenes, GIFs y los medidores, cada paso
   con su duración, en loop.
 - **Diseño**: editor de los medidores. Elementos (indicador en arco, anillo o semicírculo;
-  barra; valor grande; reloj; texto) que se mueven arrastrándolos sobre la preview, con
+  barra; valor; reloj; texto) que se mueven arrastrándolos sobre la preview, con
   métrica, etiqueta, color (fijo o automático según la temperatura), tamaño, grosor y
-  rotación en grados (los indicadores giran el arco y dejan el texto derecho, útil para
-  armar dos semicírculos en diagonal en la pantalla redonda).
+  rotación en grados. El indicador es sólo la forma: los números van aparte con
+  elementos «Valor», así se acomodan libremente (por ejemplo, dos semicírculos en
+  diagonal en la pantalla redonda con la temperatura del tamaño que quieras). En las
+  barras gira sólo la barra y los textos quedan derechos.
   Fondo de color, imagen o GIF animado de la biblioteca.
 
 Métricas: temperatura, uso y frecuencia de CPU; temperatura, hotspot, uso, consumo y

@@ -30,6 +30,7 @@ TYPES = {
 }
 GAUGE_SHAPES = {"arc": "Arco", "ring": "Anillo", "semi": "Semicírculo"}
 BAR_SHAPES = {"round": "Redondeada", "square": "Recta"}
+LABEL_POS = {"above": "Arriba", "below": "Abajo"}
 CLOCK_FORMATS = {"%H:%M": "24 h", "%H:%M:%S": "24 h con segundos",
                  "%I:%M %p": "12 h", "%d/%m": "Fecha", "%a %d": "Día"}
 
@@ -44,9 +45,17 @@ DEFAULT = {
     "widgets": [
         {"type": "clock", "x": 120, "y": 22, "size": 26, "format": "%H:%M", "color": "#ffffff"},
         {"type": "gauge", "x": 62, "y": 105, "size": 48, "thickness": 9, "shape": "arc",
-         "metric": "cpu_temp", "sub": "cpu_usage", "label": "CPU", "color": "auto"},
+         "metric": "cpu_temp", "color": "auto"},
+        {"type": "value", "x": 62, "y": 106, "size": 22, "metric": "cpu_temp", "label": "CPU",
+         "color": "auto"},
+        {"type": "value", "x": 62, "y": 126, "size": 11, "metric": "cpu_usage", "label": "",
+         "color": "auto"},
         {"type": "gauge", "x": 178, "y": 105, "size": 48, "thickness": 9, "shape": "arc",
-         "metric": "gpu_temp", "sub": "gpu_usage", "label": "GPU", "color": "auto"},
+         "metric": "gpu_temp", "color": "auto"},
+        {"type": "value", "x": 178, "y": 106, "size": 22, "metric": "gpu_temp", "label": "GPU",
+         "color": "auto"},
+        {"type": "value", "x": 178, "y": 126, "size": 11, "metric": "gpu_usage", "label": "",
+         "color": "auto"},
         {"type": "bar", "x": 119, "y": 195, "size": 122, "thickness": 12, "shape": "round",
          "metric": "ram", "label": "RAM", "color": "#9664ff"},
     ],
@@ -54,7 +63,7 @@ DEFAULT = {
 
 NEW = {
     "gauge": {"type": "gauge", "size": 40, "thickness": 8, "shape": "arc",
-              "metric": "cpu_temp", "sub": None, "label": "CPU", "color": "auto"},
+              "metric": "cpu_temp", "color": "auto"},
     "bar": {"type": "bar", "size": 120, "thickness": 12, "shape": "round",
             "metric": "ram", "label": "RAM", "color": "#9664ff"},
     "value": {"type": "value", "size": 32, "metric": "cpu_temp", "label": "CPU", "color": "auto"},
@@ -69,6 +78,51 @@ def default():
 
 def new_widget(kind, x=120, y=120):
     return {**copy.deepcopy(NEW[kind]), "x": x, "y": y}
+
+
+def migrate(lay):
+    """Los indicadores de antes traían valor, dato secundario y etiqueta: se separan en
+    elementos «Valor» aparte, en posiciones parecidas. Devuelve True si cambió algo."""
+    out, changed = [], False
+    for w in lay.get("widgets", []):
+        out.append(w)
+        if w.get("type") != "gauge" or not any(key in w for key in ("sub", "label", *_OLD_FONTS)):
+            continue
+        changed = True
+        r, x, y = w.get("size", 48), w.get("x", 120), w.get("y", 120)
+        fv = w.get("font_value") or round(0.46 * r)
+        fs = w.get("font_sub") or round(0.23 * r)
+        fl = w.get("font_label") or round(0.29 * r)
+        shape = w.get("shape", "arc")
+        col = w.get("color", "auto")
+        # pila número / dato / etiqueta dentro de la forma (girada con ella); los textos
+        # de <= 5 px estaban ocultos y no se crean
+        items = []
+        if fv > 5:
+            items.append(({"type": "value", "size": fv, "metric": w.get("metric"), "label": "",
+                           "color": col}, fv))
+        if w.get("sub") and fs > 5:
+            items.append(({"type": "value", "size": fs, "metric": w["sub"], "label": "",
+                           "color": "auto"}, fs))
+        if w.get("label") and fl > 5:
+            items.append(({"type": "label", "size": fl, "text": w["label"],
+                           "color": col if col != "auto" else "#00c8ff"}, fl))
+        hs = [0.8 * px for _, px in items]
+        cy = -0.45 * r if shape == "semi" else 0.1 * r
+        cx_, cy_ = _rot(x, y, 0, cy, 0 if shape == "ring" else (w.get("angle", 0) or 0))
+        yy = cy_ - (sum(hs) + 3 * (len(hs) - 1)) / 2
+        for (nw, px), h in zip(items, hs):
+            half = _measure("88°C" if nw["type"] == "value" else nw["text"], px)[0] / 2 + 2
+            nx = min(max(cx_, half), SIZE - half)  # que no se salga de la pantalla
+            out.append({**nw, "x": round(nx), "y": round(yy + h / 2)})
+            yy += h + 3
+        for key in ("sub", "label", *_OLD_FONTS):
+            w.pop(key, None)
+    lay["widgets"] = out
+    return changed
+
+
+_OLD_FONTS = ("font_value", "font_sub", "font_label")
 
 
 def describe(w):
@@ -139,62 +193,87 @@ def _rot(cx, cy, dx, dy, deg):
     return cx + dx * c - dy * s_, cy + dx * s_ + dy * c
 
 
+def _measure(s, px):
+    """(ancho, alto, dx, dy) del texto: tamaño y centro de su caja respecto del ancla "mm"."""
+    l, t, r, b = font(px).getbbox(s, anchor="mm")
+    return r - l, b - t, (l + r) / 2, (t + b) / 2
+
+
+def _place(d, center, s, px, fill):
+    """Dibuja s derecho con el centro de su caja en center."""
+    if not s:
+        return None
+    _, _, dx, dy = _measure(s, px)
+    return _text(d, (center[0] - dx, center[1] - dy), s, px, fill)
+
+
 def _gauge(d, w, v, k):
+    """Sólo el arco; los números se ponen aparte con elementos «Valor»."""
     x, y = w["x"] * k, w["y"] * k
     r = w.get("size", 48) * k
     t = max(1, int(w.get("thickness", 9) * k))
     shape = w.get("shape", "arc")
-    ang = w.get("angle", 0) or 0
     start, sweep = {"arc": (135, 270), "ring": (-90, 360), "semi": (180, 180)}.get(shape, (135, 270))
-    start += ang
+    start += w.get("angle", 0) or 0
     metric = w.get("metric")
     val = v.get(metric)
-    col = color_of(w, val)
     box = (x - r, y - r, x + r, y + r)
     d.arc(box, start, start + sweep, fill=TRACK, width=t)
     if val:
         frac = max(0.0, min(1.0, val / metrics.maximum(metric)))
         if frac > 0:
-            d.arc(box, start, start + sweep * frac, fill=col, width=t)
-    if shape == "semi":
-        vy, sy, ly = -0.38, -0.08, 0.22
+            d.arc(box, start, start + sweep * frac, fill=color_of(w, val), width=t)
+    pts = [(x + r * math.cos(math.radians(a_)), y + r * math.sin(math.radians(a_)))
+           for a_ in [start + sweep * i / 72 for i in range(73)]]
+    return (min(p[0] for p in pts) - t / 2, min(p[1] for p in pts) - t / 2,
+            max(p[0] for p in pts) + t / 2, max(p[1] for p in pts) + t / 2)
+
+
+def _capsule(cx, cy, s0, s1, hh, rounded, ang):
+    """Polígono de una barra a lo largo del eje girado ang, de s0 a s1, medio grosor hh."""
+    u = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+    n = (-u[1], u[0])
+    loc = []
+    if rounded and s1 - s0 >= 2 * hh:
+        for i in range(13):
+            a_ = math.radians(-90 + 180 * i / 12)
+            loc.append((s1 - hh + hh * math.cos(a_), hh * math.sin(a_)))
+        for i in range(13):
+            a_ = math.radians(90 + 180 * i / 12)
+            loc.append((s0 + hh + hh * math.cos(a_), hh * math.sin(a_)))
     else:
-        vy, sy = -0.08, 0.35
-        ly = 1 + (0.04 if shape == "arc" else 0.32)
-    if shape == "ring":
-        ang = 0  # en el anillo el texto queda centrado aunque gire el arco
-    # el texto no se gira (se leería torcido): se mueve con la forma
-    at = lambda f: _rot(x, y, 0, f * r, ang)  # noqa: E731
-    pts = [_rot(x, y, r * math.cos(math.radians(a)), r * math.sin(math.radians(a)), 0)
-           for a in range(int(start), int(start + sweep) + 1, 5)]
-    if sweep < 360:
-        pts.append((x, y))
-    frame = (min(p[0] for p in pts) - t / 2, min(p[1] for p in pts) - t / 2,
-             max(p[0] for p in pts) + t / 2, max(p[1] for p in pts) + t / 2)
-    b1 = _text(d, at(vy), metrics.fmt(metric, val), 0.46 * r, WHITE)
-    sub = w.get("sub")
-    b2 = _text(d, at(sy), metrics.fmt(sub, v.get(sub)), 0.23 * r, DIM) if sub else None
-    b3 = _text(d, at(ly), w.get("label", ""), 0.29 * r, col)
-    return _union(frame, b1, b2, b3)
+        loc = [(s0, -hh), (s1, -hh), (s1, hh), (s0, hh)]
+    return [(cx + a_ * u[0] + b_ * n[0], cy + a_ * u[1] + b_ * n[1]) for a_, b_ in loc]
 
 
 def _bar(d, w, v, k):
     x, y = w["x"] * k, w["y"] * k
     bw, h = w.get("size", 122) * k, w.get("thickness", 12) * k
-    x0, x1, y0, y1 = x - bw / 2, x + bw / 2, y - h / 2, y + h / 2
-    rad = h / 2 if w.get("shape", "round") == "round" else 0
+    ang = (w.get("angle", 0) or 0) % 360
+    rounded = w.get("shape", "round") == "round"
+    rad = h / 2 if rounded else 0
     metric = w.get("metric")
     val = v.get(metric)
     col = color_of(w, val)
-    d.rounded_rectangle((x0, y0, x1, y1), rad, fill=TRACK)
+    track = _capsule(x, y, -bw / 2, bw / 2, h / 2, rounded, ang)
+    d.polygon(track, fill=TRACK)
     if val:
         frac = max(0.0, min(1.0, val / metrics.maximum(metric)))
         if frac > 0:
-            d.rounded_rectangle((x0, y0, max(x0 + 2 * rad + 1, x0 + bw * frac), y1), rad, fill=col)
+            d.polygon(_capsule(x, y, -bw / 2, -bw / 2 + max(2 * rad + 1, bw * frac), h / 2, rounded, ang),
+                      fill=col)
+    # etiqueta y valor derechos, pegados a cada punta, sin pisar la barra
     px = max(h * 1.05, 9 * k)
-    b1 = _text(d, (x0 - 6 * k, y), w.get("label", ""), px, DIM, "rm")
-    b2 = _text(d, (x1 + 6 * k, y), metrics.fmt(metric, val), px, WHITE, "lm")
-    return _union((x0, y0, x1, y1), b1, b2)
+    u = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+    boxes = []
+    for s_, sign, fill in ((w.get("label", ""), -1, DIM), (metrics.fmt(metric, val), 1, WHITE)):
+        if not s_:
+            continue
+        tw, th, _, _ = _measure(s_, px)
+        dist = bw / 2 + 6 * k + abs(u[0]) * tw / 2 + abs(u[1]) * th / 2
+        boxes.append(_place(d, (x + sign * u[0] * dist, y + sign * u[1] * dist), s_, px, fill))
+    tb = (min(p[0] for p in track), min(p[1] for p in track), max(p[0] for p in track), max(p[1] for p in track))
+    return _union(tb, *boxes)
 
 
 def _value(d, w, v, k):
@@ -202,7 +281,8 @@ def _value(d, w, v, k):
     metric = w.get("metric")
     val = v.get(metric)
     b1 = _text(d, (x, y), metrics.fmt(metric, val), s, WHITE)
-    b2 = _text(d, (x, y - 0.8 * s), w.get("label", ""), 0.38 * s, color_of(w, val))
+    ly = y + 0.72 * s if w.get("label_pos") == "below" else y - 0.8 * s
+    b2 = _text(d, (x, ly), w.get("label", ""), 0.38 * s, color_of(w, val))
     return _union(b1, b2)
 
 
@@ -281,7 +361,7 @@ def widgets_layer(layout, values, out=SIZE, ss=2, selected=None):
     for w in layout.get("widgets", []):
         ang = (w.get("angle", 0) or 0) % 360
         try:
-            if ang and w["type"] != "gauge":  # el indicador gira por su cuenta
+            if ang and w["type"] not in ("gauge", "bar"):  # esos giran por su cuenta
                 cx, cy = w["x"] * k, w["y"] * k
                 tmp = Image.new("RGBA", (px, px), (0, 0, 0, 0))
                 b = DRAW[w["type"]](ImageDraw.Draw(tmp), w, values, k)

@@ -36,6 +36,8 @@ def load():
         pass
     if not cfg["layouts"]:
         cfg["layouts"] = {FIRST_LAYOUT: layout.default()}
+    for lay in cfg["layouts"].values():
+        layout.migrate(lay)  # indicadores viejos con texto -> indicador + valores
     first = next(iter(cfg["layouts"]))
     for seq in cfg["sequences"].values():  # ítem viejo "stats" -> primer diseño
         for st in seq:

@@ -985,13 +985,13 @@ class Window(Adw.ApplicationWindow):
         if has_metric:
             cur = metrics.KEYS.index(w["metric"]) if w.get("metric") in metrics.KEYS else 0
             g.add(self._combo("Métrica", names, cur, lambda i: self.set_prop("metric", metrics.KEYS[i])))
-        if t == "gauge":
-            subs = [None] + metrics.KEYS
-            cur = subs.index(w.get("sub")) if w.get("sub") in subs else 0
-            g.add(self._combo("Dato secundario", ["Ninguno"] + names, cur,
-                              lambda i: self.set_prop("sub", subs[i])))
-        if has_metric:
+        if t in ("bar", "value"):
             g.add(self._entry("Etiqueta", w.get("label"), "label"))
+        if t == "value":
+            pos = list(layout.LABEL_POS)
+            cur = pos.index(w.get("label_pos")) if w.get("label_pos") in pos else 0
+            g.add(self._combo("Posición de la etiqueta", list(layout.LABEL_POS.values()), cur,
+                              lambda i: self.set_prop("label_pos", pos[i])))
         if t == "label":
             g.add(self._entry("Texto", w.get("text"), "text"))
         if t == "clock":
@@ -1030,7 +1030,7 @@ class Window(Adw.ApplicationWindow):
 
         rot = Adw.SpinRow.new_with_range(-360, 360, 1)
         rot.set_title("Rotación")
-        rot.set_subtitle("Grados, en sentido horario")
+        rot.set_subtitle("Grados, en sentido horario. En las barras los textos quedan derechos")
         rot.get_adjustment().set_page_increment(15)
         rot.set_value(w.get("angle", 0))
         rot.connect("notify::value", lambda r, _p: self.set_prop("angle", int(r.get_value())))
