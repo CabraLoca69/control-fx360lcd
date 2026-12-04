@@ -5,46 +5,25 @@ el JPEG (servicio) o la textura (interfaz).
 """
 import itertools
 
-from PIL import Image, ImageSequence
-
 import config
 import layout
 import metrics
-from lcd import fit
 
 _ids = itertools.count()
 
 
-class Static:
-    def __init__(self, img):
-        self.img, self.key = img, ("s", next(_ids))
+class Media:
+    """Imagen o GIF de un archivo."""
+
+    def __init__(self, path):
+        self.clip, self.id = layout.Clip(path), next(_ids)
 
     def reset(self, now):
-        pass
+        self.clip.reset(now)
 
     def current(self, now):
-        return self.key, self.img
-
-
-class Animated:
-    def __init__(self, frames):  # [(img, segundos)]
-        self.frames = frames
-        self.total = sum(d for _, d in frames) or 1
-        self.id = next(_ids)
-        self.t0 = None
-
-    def reset(self, now):
-        self.t0 = now
-
-    def current(self, now):
-        if self.t0 is None:
-            self.t0 = now
-        e = (now - self.t0) % self.total
-        for i, (img, d) in enumerate(self.frames):
-            if e < d:
-                return ("a", self.id, i), img
-            e -= d
-        return ("a", self.id, len(self.frames) - 1), self.frames[-1][0]
+        i, img = self.clip.current(now)
+        return ("a", self.id, i), img
 
 
 class Stats:
@@ -92,15 +71,6 @@ class Sequence:
             e -= secs
 
 
-def load_media(path):
-    im = Image.open(path)
-    if getattr(im, "is_animated", False):
-        frames = [(fit(f.copy()), max(0.02, f.info.get("duration", 100) / 1000))
-                  for f in ImageSequence.Iterator(im)]
-        return Animated(frames)
-    return Static(fit(im))
-
-
 def layout_source(name, cfg):
     lay = cfg["layouts"].get(name)
     if lay is None:
@@ -112,7 +82,7 @@ def item_source(item, cfg):
     if config.layout_of(item) is not None:
         return layout_source(config.layout_of(item), cfg)
     try:
-        return load_media(config.item_path(item))
+        return Media(config.item_path(item))
     except FileNotFoundError:
         raise ValueError(f"«{item}» ya no está en la biblioteca")
     except OSError as e:

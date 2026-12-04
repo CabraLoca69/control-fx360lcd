@@ -89,6 +89,7 @@ Se corta con `Ctrl+C`.
 | `daemon.py` | Servicio que transmite a la pantalla |
 | `fxlcd-gui.py` | Interfaz |
 | `fxlcd.py` | CLI |
+| `test_clip.py` | Tests: `python -m unittest` |
 
 ## Permisos
 

@@ -43,7 +43,7 @@ def main():
     if a.mode == "stats":
         src = sources.Stats(lay, a.interval or cfg["interval"])
     elif a.path and os.path.isfile(a.path):
-        src = sources.load_media(a.path)
+        src = sources.Media(a.path)
     else:
         ap.error("falta la ruta a un archivo existente")
 

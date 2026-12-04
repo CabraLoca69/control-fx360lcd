@@ -15,7 +15,7 @@ import os
 import time
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFont, ImageSequence
+from PIL import Image, ImageDraw, ImageFont
 
 import metrics
 import paths
@@ -300,49 +300,78 @@ def _label(d, w, v, k):
 DRAW = {"gauge": _gauge, "bar": _bar, "value": _value, "clock": _clock, "label": _label}
 
 
+class Clip:
+    """Imagen o GIF de un archivo. Los cuadros se leen a medida que se muestran: en
+    memoria queda sólo el actual, sin importar el largo del GIF."""
+
+    def __init__(self, path, px=SIZE):
+        self.im, self.px = Image.open(path), px
+        self.n = getattr(self.im, "n_frames", 1)
+        self.until = None  # cuándo termina el cuadro actual
+        self._load(0)
+
+    def _load(self, i):
+        self.im.seek(i)
+        self.img = fit(self.im, self.px)
+        self.i = i
+
+    def _show(self, i):
+        try:
+            self._load(i)
+        except Exception:  # archivo cortado o pisado mientras se muestra: se repite lo sano
+            self.n = self.i + 1
+
+    def _duration(self):
+        return max(0.02, self.im.info.get("duration", 100) / 1000)
+
+    def reset(self, now):
+        self.until = None
+        if self.i:
+            self._show(0)
+
+    def current(self, now):
+        """(índice de cuadro, imagen RGB)."""
+        if self.n > 1:
+            # tras una pausa sigue desde donde estaba: saltar lejos en un GIF es lento
+            if self.until is None or now > self.until + 1:
+                self.until = now + self._duration()
+            while now >= self.until:
+                self._show((self.i + 1) % self.n)
+                self.until += self._duration()
+        return self.i, self.img
+
+
 @lru_cache(maxsize=4)
-def _frames(name, mtime, px):
-    """[(imagen RGBA px x px, segundos)] de una imagen o GIF de la biblioteca."""
-    im = Image.open(os.path.join(paths.LIBRARY, name))
-    if getattr(im, "is_animated", False):
-        return [(fit(f.copy(), px).convert("RGBA"), max(0.02, f.info.get("duration", 100) / 1000))
-                for f in ImageSequence.Iterator(im)]
-    return [(fit(im, px).convert("RGBA"), 1.0)]
+def _clip(name, mtime, px):
+    """Compartido entre Backdrops: recrear uno no reinicia la animación."""
+    return Clip(os.path.join(paths.LIBRARY, name), px)
 
 
 class Backdrop:
     """Fondo de un layout: color o imagen, animado si es un GIF."""
 
     def __init__(self, lay, out=SIZE):
-        color = hex2rgb(lay.get("background"), (10, 10, 16))
-        self.frames = None
+        self.clip = None
         bg = lay.get("background_image")
         if bg:
-            path = os.path.join(paths.LIBRARY, bg)
             try:
-                self.frames = _frames(bg, os.path.getmtime(path), out)
+                self.clip = _clip(bg, os.path.getmtime(os.path.join(paths.LIBRARY, bg)), out)
             except OSError:
                 pass
-        if not self.frames:
-            self.frames = [(Image.new("RGBA", (out, out), color + (255,)), 1.0)]
-        self.total = sum(dur for _, dur in self.frames)
-        self.t0 = 0.0  # por defecto sigue el reloj: recrearlo no reinicia la animación
+        if not self.clip:
+            self.img = Image.new("RGB", (out, out), hex2rgb(lay.get("background"), (10, 10, 16)))
 
     @property
     def animated(self):
-        return len(self.frames) > 1
+        return self.clip is not None and self.clip.n > 1
 
     def reset(self, now):
-        self.t0 = now
+        if self.clip:
+            self.clip.reset(now)
 
     def current(self, now):
-        """(índice de frame, imagen RGBA)."""
-        e = (now - self.t0) % self.total
-        for i, (img, dur) in enumerate(self.frames):
-            if e < dur:
-                return i, img
-            e -= dur
-        return len(self.frames) - 1, self.frames[-1][0]
+        """(índice de cuadro, imagen RGB)."""
+        return self.clip.current(now) if self.clip else (0, self.img)
 
 
 def _rotated_box(b, cx, cy, deg):
@@ -384,8 +413,8 @@ def widgets_layer(layout, values, out=SIZE, ss=2, selected=None):
 
 
 def compose(bg, layer):
-    """Fondo RGBA + capa de widgets -> imagen RGB."""
-    return Image.alpha_composite(bg, layer).convert("RGB")
+    """Fondo RGB + capa de widgets -> imagen RGB."""
+    return Image.alpha_composite(bg.convert("RGBA"), layer).convert("RGB")
 
 
 def render(layout, values, out=SIZE, ss=2, selected=None, now=0.0):
