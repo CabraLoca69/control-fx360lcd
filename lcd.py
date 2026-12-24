@@ -10,7 +10,7 @@ import io
 import os
 import time
 
-from PIL import ImageOps
+from PIL import Image, ImageOps
 
 VID, PID = 0x2000, 0x3000
 SIZE = 240
@@ -46,7 +46,14 @@ class LCD:
         self._brightness = None  # se aplica entre frames para no cortar uno a la mitad
 
     def close(self):
-        os.close(self.fd)
+        # el display queda con el último frame (sigue alimentado al apagar la PC): dejarlo negro y sin brillo
+        try:
+            self.brightness(0)
+            self.send(self.encode(Image.new("RGB", (SIZE, SIZE))))
+        except OSError:  # ya desconectada
+            pass
+        finally:
+            os.close(self.fd)
 
     def _report(self, payload):
         os.write(self.fd, b"\x00" + payload.ljust(CHUNK, b"\x00"))
